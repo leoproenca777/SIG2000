@@ -37,6 +37,7 @@ type
 
     function ValidarCliente(ACodigoPortal: Integer): Boolean;
     function ValidarProdutos(ACarrinho: TJSONObject): Boolean;
+    function ValidarEstoque(ACarrinho: TJSONObject): Boolean;
   end;
 
 implementation
@@ -101,6 +102,9 @@ begin
 
   if not ValidarProdutos(Result) then
     Exit;
+
+  if not ValidarEstoque(Result) then
+    Exit;
 end;
 
 function TImportacaoService.ValidarProdutos(
@@ -158,6 +162,86 @@ begin
   ShowMessage('Todos os produtos do carrinho estão cadastrados no SIG2000.');
 end;
 
+function TImportacaoService.ValidarEstoque(
+  ACarrinho: TJSONObject): Boolean;
+var
+  LProdutos: TJSONArray;
+  LProdutoJSON: TJSONObject;
+  LProduto: TProduto;
+  I: Integer;
+  CodigoPortal: Integer;
+  QuantidadeSolicitada: Integer;
+  QuantidadeFisica: Integer;
+  QuantidadeReservada: Integer;
+  QuantidadeDisponivel: Integer;
+  ProdutosSemEstoque: string;
+begin
+  Result := False;
+
+  if ACarrinho = nil then
+    Exit;
+
+  LProdutos := ACarrinho.GetValue<TJSONArray>('products');
+
+  ProdutosSemEstoque := '';
+
+  for I := 0 to LProdutos.Count - 1 do
+  begin
+    LProdutoJSON := LProdutos.Items[I] as TJSONObject;
+
+    CodigoPortal := LProdutoJSON.GetValue<Integer>('id');
+    QuantidadeSolicitada := LProdutoJSON.GetValue<Integer>('quantity');
+
+    LProduto := FProdutoRepository.BuscarPorCodigoPortal(CodigoPortal);
+
+    if LProduto = nil then
+      Continue;
+
+    if not FEstoqueRepository.ConsultarEstoque(
+      LProduto.ID,
+      QuantidadeFisica,
+      QuantidadeReservada
+    ) then
+    begin
+      ProdutosSemEstoque := ProdutosSemEstoque +
+        LProduto.Descricao +
+        ' - estoque não encontrado.' +
+        sLineBreak;
+
+      LProduto.Free;
+      Continue;
+    end;
+
+    QuantidadeDisponivel := QuantidadeFisica - QuantidadeReservada;
+
+    if QuantidadeDisponivel < QuantidadeSolicitada then
+    begin
+      ProdutosSemEstoque := ProdutosSemEstoque +
+        LProduto.Descricao +
+        ' - Disponível: ' + QuantidadeDisponivel.ToString +
+        ' | Solicitado: ' + QuantidadeSolicitada.ToString +
+        sLineBreak;
+    end;
+
+    LProduto.Free;
+  end;
+
+  if ProdutosSemEstoque <> '' then
+  begin
+    ShowMessage(
+      'Importação rejeitada por estoque insuficiente:' +
+      sLineBreak + sLineBreak +
+      ProdutosSemEstoque
+    );
+
+    Exit;
+  end;
+
+  Result := True;
+
+  ShowMessage('Estoque disponível para todos os produtos do carrinho.');
+end;
+
 procedure TImportacaoService.ExibirDadosCarrinho(ACarrinho: TJSONObject);
 var
   LProdutos: TJSONArray;
@@ -203,7 +287,8 @@ begin
   ShowMessage(LTexto);
 end;
 
-function TImportacaoService.ValidarCliente(ACodigoPortal: Integer): Boolean;
+function TImportacaoService.ValidarCliente(
+  ACodigoPortal: Integer): Boolean;
 var
   Cliente: TCliente;
 begin
