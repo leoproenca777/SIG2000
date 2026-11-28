@@ -23,9 +23,7 @@ type
 
     procedure btnImportarClick(Sender: TObject);
   private
-    { Private declarations }
   public
-    { Public declarations }
   end;
 
 var
@@ -39,10 +37,33 @@ procedure TForm1.btnImportarClick(Sender: TObject);
 var
   LService: TImportacaoService;
   LCarrinho: TJSONObject;
+  LCodigoCarrinho: Integer;
+  LEntrada: string;
 begin
+  LEntrada := InputBox(
+    'Importação de pedidos',
+    'Informe o ID do carrinho:',
+    '1'
+  );
+
+  if LEntrada.Trim = '' then
+    Exit;
+
+  if not TryStrToInt(LEntrada, LCodigoCarrinho) then
+  begin
+    ShowMessage('Informe um ID de carrinho válido.');
+    Exit;
+  end;
+
+  if LCodigoCarrinho <= 0 then
+  begin
+    ShowMessage('O ID do carrinho deve ser maior que zero.');
+    Exit;
+  end;
+
   LService := TImportacaoService.Create(dmDados.FDConnection);
   try
-    LCarrinho := LService.ImportarCarrinho(1);
+    LCarrinho := LService.ImportarCarrinho(LCodigoCarrinho);
     try
       LService.ExibirDadosCarrinho(LCarrinho);
     finally
