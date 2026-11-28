@@ -1,0 +1,44 @@
+/prova-real/
+
+# Delphi - arquivos compilados
+*.exe
+*.dll
+*.bpl
+*.dcp
+*.dcu
+*.ppu
+*.o
+*.obj
+
+# Diretórios de compilação
+Win32/
+Win64/
+Debug/
+Release/
+__history/
+__recovery/
+
+# Configurações locais do Delphi
+*.dproj.local
+*.identcache
+*.local
+*.dsk
+*.stat
+*.map
+*.hds
+
+# Banco de dados Firebird local
+*.FDB
+*.FBK
+*.GDB
+
+# Logs e temporários
+*.log
+*.tmp
+*.bak
+*.old
+
+# Credenciais locais
+.env
+.env.*
+!.env.example

@@ -1,0 +1,153 @@
+unit uImportacaoService;
+
+interface
+
+uses
+  System.SysUtils,
+  System.JSON,
+  System.Generics.Collections,
+  FireDAC.Comp.Client,
+  Vcl.Dialogs,
+  uAPIAuth,
+  uAPICart,
+  uClienteRepository,
+  uProdutoRepository,
+  uEstoqueRepository,
+  uPedidoRepository,
+  uImportacaoRepository,
+  uCliente;
+
+type
+  TImportacaoService = class
+  private
+    FAPIAuth: TAPIAuth;
+    FAPICart: TAPICart;
+    FClienteRepository: TClienteRepository;
+    FProdutoRepository: TProdutoRepository;
+    FEstoqueRepository: TEstoqueRepository;
+    FPedidoRepository: TPedidoRepository;
+    FImportacaoRepository: TImportacaoRepository;
+  public
+    constructor Create(AConnection: TFDConnection);
+    destructor Destroy; override;
+
+    function ImportarCarrinho(ACartID: Integer): TJSONObject;
+    procedure ExibirDadosCarrinho(ACarrinho: TJSONObject);
+    function ValidarCliente(ACodigoPortal: Integer): Boolean;
+  end;
+
+implementation
+
+constructor TImportacaoService.Create(AConnection: TFDConnection);
+begin
+  inherited Create;
+
+  FAPIAuth := TAPIAuth.Create;
+  FAPICart := TAPICart.Create(FAPIAuth);
+
+  FClienteRepository := TClienteRepository.Create(AConnection);
+  FProdutoRepository := TProdutoRepository.Create(AConnection);
+  FEstoqueRepository := TEstoqueRepository.Create(AConnection);
+  FPedidoRepository := TPedidoRepository.Create(AConnection);
+  FImportacaoRepository := TImportacaoRepository.Create(AConnection);
+end;
+
+destructor TImportacaoService.Destroy;
+begin
+  FImportacaoRepository.Free;
+  FPedidoRepository.Free;
+  FEstoqueRepository.Free;
+  FProdutoRepository.Free;
+  FClienteRepository.Free;
+
+  FAPICart.Free;
+  FAPIAuth.Free;
+
+  inherited;
+end;
+
+function TImportacaoService.ImportarCarrinho(ACartID: Integer): TJSONObject;
+var
+  CodigoCliente: Integer;
+begin
+  Result := nil;
+
+  if not FAPIAuth.Login then
+    Exit;
+
+  Result := FAPICart.BuscarCarrinho(ACartID);
+
+  if Result = nil then
+    Exit;
+
+  CodigoCliente := Result.GetValue<Integer>('userId');
+
+  if not ValidarCliente(CodigoCliente) then
+    ShowMessage(
+      'Cliente ' + CodigoCliente.ToString +
+      ' não cadastrado no SIG2000.'
+    )
+  else
+    ShowMessage(
+      'Cliente ' + CodigoCliente.ToString +
+      ' localizado no SIG2000.'
+    );
+end;
+
+procedure TImportacaoService.ExibirDadosCarrinho(ACarrinho: TJSONObject);
+var
+  LProdutos: TJSONArray;
+  LProduto: TJSONObject;
+  I: Integer;
+  LTexto: string;
+begin
+  if ACarrinho = nil then
+  begin
+    ShowMessage('Nenhum carrinho foi retornado pela API.');
+    Exit;
+  end;
+
+  LTexto := '';
+
+  LTexto := LTexto +
+    'Carrinho: ' + ACarrinho.GetValue<Integer>('id').ToString + sLineBreak +
+    'Cliente (userId): ' + ACarrinho.GetValue<Integer>('userId').ToString + sLineBreak +
+    'Total bruto: ' + ACarrinho.GetValue<Double>('total').ToString + sLineBreak +
+    'Total com desconto: ' + ACarrinho.GetValue<Double>('discountedTotal').ToString + sLineBreak +
+    'Produtos diferentes: ' + ACarrinho.GetValue<Integer>('totalProducts').ToString + sLineBreak +
+    'Quantidade total: ' + ACarrinho.GetValue<Integer>('totalQuantity').ToString + sLineBreak +
+    sLineBreak;
+
+  LProdutos := ACarrinho.GetValue<TJSONArray>('products');
+
+  for I := 0 to LProdutos.Count - 1 do
+  begin
+    LProduto := LProdutos.Items[I] as TJSONObject;
+
+    LTexto := LTexto +
+      '----------------------------------------' + sLineBreak +
+      'Produto ID: ' + LProduto.GetValue<Integer>('id').ToString + sLineBreak +
+      'Nome: ' + LProduto.GetValue<string>('title') + sLineBreak +
+      'Preço unitário: ' + LProduto.GetValue<Double>('price').ToString + sLineBreak +
+      'Quantidade: ' + LProduto.GetValue<Integer>('quantity').ToString + sLineBreak +
+      'Total bruto: ' + LProduto.GetValue<Double>('total').ToString + sLineBreak +
+      'Desconto: ' + LProduto.GetValue<Double>('discountPercentage').ToString + '%' + sLineBreak +
+      'Total líquido: ' + LProduto.GetValue<Double>('discountedTotal').ToString + sLineBreak +
+      sLineBreak;
+  end;
+
+  ShowMessage(LTexto);
+end;
+
+function TImportacaoService.ValidarCliente(ACodigoPortal: Integer): Boolean;
+var
+  Cliente: TCliente;
+begin
+  Cliente := FClienteRepository.BuscarPorCodigoPortal(ACodigoPortal);
+
+  Result := Cliente <> nil;
+
+  Cliente.Free;
+end;
+
+end.
