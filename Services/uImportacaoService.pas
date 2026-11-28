@@ -5,7 +5,6 @@ interface
 uses
   System.SysUtils,
   System.JSON,
-  System.Generics.Collections,
   FireDAC.Comp.Client,
   Vcl.Dialogs,
   uAPIAuth,
@@ -16,7 +15,9 @@ uses
   uPedidoRepository,
   uImportacaoRepository,
   uCliente,
-  uProduto;
+  uProduto,
+  uPedido,
+  uPedidoItem;
 
 type
   TImportacaoService = class
@@ -45,6 +46,10 @@ type
       ACarrinho: TJSONObject;
       out AMensagem: string
     ): Boolean;
+
+    function MontarPedido(
+      ACarrinho: TJSONObject
+    ): TPedido;
 
   public
     constructor Create(AConnection: TFDConnection);
@@ -115,21 +120,27 @@ var
   CodigoCliente: Integer;
   MensagemEstoque: string;
   MensagemReserva: string;
+  MensagemErro: string;
+  Pedido: TPedido;
+  ReservaFalhou: Boolean;
 begin
   Result := nil;
   FIDTentativa := 0;
+  Pedido := nil;
+  ReservaFalhou := False;
+  MensagemErro := '';
 
-  // Autenticação na API
+  // 1. Autenticação na API
   if not FAPIAuth.Login then
     Exit;
 
-  // Busca o carrinho na API
+  // 2. Consulta o carrinho
   Result := FAPICart.BuscarCarrinho(ACartID);
 
   if Result = nil then
     Exit;
 
-  // Verifica se o pedido já foi importado
+  // 3. Verifica se o pedido já foi importado
   if FPedidoRepository.PedidoJaImportado(ACartID) then
   begin
     ShowMessage(
@@ -139,15 +150,10 @@ begin
     Exit;
   end;
 
-  // Cria o registro da tentativa
+  // 4. Cria o registro da tentativa
   FIDTentativa := FImportacaoRepository.CriarTentativa(ACartID);
 
-  ShowMessage(
-    'Tentativa de importação registrada. ID: ' +
-    FIDTentativa.ToString
-  );
-
-  // Validação do cliente
+  // 5. Valida o cliente
   CodigoCliente := Result.GetValue<Integer>('userId');
 
   if not ValidarCliente(CodigoCliente) then
@@ -165,16 +171,11 @@ begin
     Exit;
   end;
 
-  ShowMessage(
-    'Cliente ' + CodigoCliente.ToString +
-    ' localizado no SIG2000.'
-  );
-
-  // Validação dos produtos
+  // 6. Valida os produtos
   if not ValidarProdutos(Result) then
     Exit;
 
-  // Validação do estoque
+  // 7. Valida o estoque antes da transação
   if not ValidarEstoque(Result, MensagemEstoque) then
   begin
     FinalizarTentativa(
@@ -190,29 +191,198 @@ begin
     Exit;
   end;
 
-  ShowMessage(
-    'Estoque disponível para todos os produtos do carrinho.'
-  );
+  // 8. Monta o pedido e os itens
+  try
+    Pedido := MontarPedido(Result);
+  except
+    on E: Exception do
+    begin
+      FinalizarTentativa(
+        'FALHA_GRAVACAO',
+        E.Message
+      );
 
-  // Reserva transacional de estoque
-  if not ReservarEstoqueCarrinho(Result, MensagemReserva) then
+      ShowMessage(
+        'Erro ao montar o pedido:' +
+        sLineBreak + sLineBreak +
+        E.Message
+      );
+      Exit;
+    end;
+  end;
+
+  // 9. Reserva estoque e grava pedido na mesma transação
+  try
+    FConnection.StartTransaction;
+
+    try
+      // Reserva estoque
+      if not ReservarEstoqueCarrinho(
+        Result,
+        MensagemReserva
+      ) then
+      begin
+        ReservaFalhou := True;
+        raise Exception.Create(MensagemReserva);
+      end;
+
+      // Grava PEDIDO e PEDIDO_ITEM
+      FPedidoRepository.GravarPedido(Pedido);
+
+      // Confirma toda a operação
+      FConnection.Commit;
+
+    except
+      on E: Exception do
+      begin
+        if FConnection.InTransaction then
+          FConnection.Rollback;
+
+        MensagemErro := E.Message;
+      end;
+    end;
+
+  finally
+    Pedido.Free;
+  end;
+
+  // 10. Trata erro da transação
+  if MensagemErro <> '' then
   begin
-    FinalizarTentativa(
-      'ESTOQUE_INSUFICIENTE',
-      MensagemReserva
-    );
+    if ReservaFalhou then
+    begin
+      FinalizarTentativa(
+        'ESTOQUE_INSUFICIENTE',
+        MensagemErro
+      );
 
-    ShowMessage(
-      'Não foi possível reservar o estoque.' +
-      sLineBreak + sLineBreak +
-      MensagemReserva
-    );
+      ShowMessage(
+        'Reserva de estoque não realizada.' +
+        sLineBreak + sLineBreak +
+        MensagemErro
+      );
+    end
+    else
+    begin
+      FinalizarTentativa(
+        'FALHA_GRAVACAO',
+        MensagemErro
+      );
+
+      ShowMessage(
+        'Falha na gravação do pedido.' +
+        sLineBreak + sLineBreak +
+        MensagemErro
+      );
+    end;
+
     Exit;
   end;
 
-  ShowMessage(
-    'Estoque reservado com sucesso para todos os produtos!'
+  // 11. Finaliza a importação
+  FinalizarTentativa(
+    'IMPORTADO',
+    'Pedido, itens e reserva de estoque gravados com sucesso.'
   );
+
+  ShowMessage(
+    'Importação realizada com sucesso!' +
+    sLineBreak +
+    'Pedido gravado.' +
+    sLineBreak +
+    'Estoque reservado.'
+  );
+end;
+
+function TImportacaoService.MontarPedido(
+  ACarrinho: TJSONObject
+): TPedido;
+var
+  LProdutos: TJSONArray;
+  LProdutoJSON: TJSONObject;
+  LProduto: TProduto;
+  LCliente: TCliente;
+  LItem: TPedidoItem;
+  I: Integer;
+  CodigoPortal: Integer;
+  Quantidade: Integer;
+  Preco: Currency;
+  TotalLiquidoItem: Currency;
+begin
+  Result := TPedido.Create;
+
+  try
+    Result.CodigoPortal :=
+      ACarrinho.GetValue<Integer>('id');
+
+    // Localiza o cliente interno
+    LCliente :=
+      FClienteRepository.BuscarPorCodigoPortal(
+        ACarrinho.GetValue<Integer>('userId')
+      );
+
+    if LCliente = nil then
+      raise Exception.Create(
+        'Cliente não encontrado durante a montagem do pedido.'
+      );
+
+    try
+      Result.ClienteID := LCliente.ID;
+    finally
+      LCliente.Free;
+    end;
+
+    Result.TotalLiquido :=
+      ACarrinho.GetValue<Double>('discountedTotal');
+
+    LProdutos :=
+      ACarrinho.GetValue<TJSONArray>('products');
+
+    // Monta os itens do pedido
+    for I := 0 to LProdutos.Count - 1 do
+    begin
+      LProdutoJSON := LProdutos.Items[I] as TJSONObject;
+
+      CodigoPortal :=
+        LProdutoJSON.GetValue<Integer>('id');
+
+      Quantidade :=
+        LProdutoJSON.GetValue<Integer>('quantity');
+
+      Preco :=
+        LProdutoJSON.GetValue<Double>('price');
+
+      TotalLiquidoItem :=
+        LProdutoJSON.GetValue<Double>('discountedTotal');
+
+      LProduto :=
+        FProdutoRepository.BuscarPorCodigoPortal(CodigoPortal);
+
+      if LProduto = nil then
+        raise Exception.Create(
+          'Produto portal ' + CodigoPortal.ToString +
+          ' não encontrado durante a montagem do pedido.'
+        );
+
+      try
+        LItem := TPedidoItem.Create(
+          I + 1,
+          LProduto.ID,
+          Quantidade,
+          Preco,
+          TotalLiquidoItem
+        );
+
+        Result.Itens.Add(LItem);
+      finally
+        LProduto.Free;
+      end;
+    end;
+
+  except
+    Result.Free;
+    raise;
+  end;
 end;
 
 function TImportacaoService.ValidarProdutos(
@@ -231,7 +401,8 @@ begin
   if ACarrinho = nil then
     Exit;
 
-  LProdutos := ACarrinho.GetValue<TJSONArray>('products');
+  LProdutos :=
+    ACarrinho.GetValue<TJSONArray>('products');
 
   ProdutosNaoEncontrados := '';
 
@@ -239,13 +410,16 @@ begin
   begin
     LProdutoJSON := LProdutos.Items[I] as TJSONObject;
 
-    CodigoPortal := LProdutoJSON.GetValue<Integer>('id');
+    CodigoPortal :=
+      LProdutoJSON.GetValue<Integer>('id');
 
-    LProduto := FProdutoRepository.BuscarPorCodigoPortal(CodigoPortal);
+    LProduto :=
+      FProdutoRepository.BuscarPorCodigoPortal(CodigoPortal);
 
     if LProduto = nil then
     begin
-      ProdutosNaoEncontrados := ProdutosNaoEncontrados +
+      ProdutosNaoEncontrados :=
+        ProdutosNaoEncontrados +
         'Produto portal ' + CodigoPortal.ToString +
         ' - ' + LProdutoJSON.GetValue<string>('title') +
         sLineBreak;
@@ -299,21 +473,26 @@ begin
   if ACarrinho = nil then
     Exit;
 
-  LProdutos := ACarrinho.GetValue<TJSONArray>('products');
+  LProdutos :=
+    ACarrinho.GetValue<TJSONArray>('products');
 
   for I := 0 to LProdutos.Count - 1 do
   begin
     LProdutoJSON := LProdutos.Items[I] as TJSONObject;
 
-    CodigoPortal := LProdutoJSON.GetValue<Integer>('id');
-    QuantidadeSolicitada := LProdutoJSON.GetValue<Integer>('quantity');
+    CodigoPortal :=
+      LProdutoJSON.GetValue<Integer>('id');
 
-    LProduto := FProdutoRepository.BuscarPorCodigoPortal(CodigoPortal);
+    QuantidadeSolicitada :=
+      LProdutoJSON.GetValue<Integer>('quantity');
+
+    LProduto :=
+      FProdutoRepository.BuscarPorCodigoPortal(CodigoPortal);
 
     if LProduto = nil then
     begin
-      AMensagem := 'Produto portal ' +
-        CodigoPortal.ToString +
+      AMensagem :=
+        'Produto portal ' + CodigoPortal.ToString +
         ' não encontrado no SIG2000.';
 
       Exit;
@@ -326,7 +505,8 @@ begin
         QuantidadeReservada
       ) then
       begin
-        AMensagem := 'Estoque não localizado para o produto ' +
+        AMensagem :=
+          'Estoque não localizado para o produto ' +
           LProduto.Descricao + '.';
 
         Exit;
@@ -377,71 +557,53 @@ begin
     Exit;
   end;
 
-  LProdutos := ACarrinho.GetValue<TJSONArray>('products');
+  LProdutos :=
+    ACarrinho.GetValue<TJSONArray>('products');
 
-  try
-    FConnection.StartTransaction;
+  for I := 0 to LProdutos.Count - 1 do
+  begin
+    LProdutoJSON := LProdutos.Items[I] as TJSONObject;
 
-    for I := 0 to LProdutos.Count - 1 do
+    CodigoPortal :=
+      LProdutoJSON.GetValue<Integer>('id');
+
+    QuantidadeSolicitada :=
+      LProdutoJSON.GetValue<Integer>('quantity');
+
+    LProduto :=
+      FProdutoRepository.BuscarPorCodigoPortal(CodigoPortal);
+
+    if LProduto = nil then
     begin
-      LProdutoJSON := LProdutos.Items[I] as TJSONObject;
+      AMensagem :=
+        'Produto portal ' + CodigoPortal.ToString +
+        ' não encontrado durante a reserva.';
 
-      CodigoPortal := LProdutoJSON.GetValue<Integer>('id');
-      QuantidadeSolicitada :=
-        LProdutoJSON.GetValue<Integer>('quantity');
+      Exit;
+    end;
 
-      LProduto := FProdutoRepository.BuscarPorCodigoPortal(CodigoPortal);
-
-      if LProduto = nil then
+    try
+      if not FEstoqueRepository.ReservarEstoque(
+        LProduto.ID,
+        QuantidadeSolicitada
+      ) then
       begin
         AMensagem :=
-          'Produto portal ' + CodigoPortal.ToString +
-          ' não encontrado durante a reserva.';
+          'Não foi possível reservar o produto: ' +
+          LProduto.Descricao + sLineBreak +
+          'Código portal: ' + CodigoPortal.ToString + sLineBreak +
+          'Quantidade solicitada: ' +
+          QuantidadeSolicitada.ToString + sLineBreak +
+          'A transação será cancelada.';
 
-        FConnection.Rollback;
         Exit;
       end;
-
-      try
-        if not FEstoqueRepository.ReservarEstoque(
-          LProduto.ID,
-          QuantidadeSolicitada
-        ) then
-        begin
-          AMensagem :=
-            'Não foi possível reservar o produto: ' +
-            LProduto.Descricao + sLineBreak +
-            'Código portal: ' + CodigoPortal.ToString + sLineBreak +
-            'Quantidade solicitada: ' +
-            QuantidadeSolicitada.ToString + sLineBreak +
-            'A reserva foi cancelada para todos os produtos.';
-
-          FConnection.Rollback;
-          Exit;
-        end;
-      finally
-        LProduto.Free;
-      end;
-    end;
-
-    // Todas as reservas foram realizadas
-    FConnection.Commit;
-
-    Result := True;
-
-  except
-    on E: Exception do
-    begin
-      if FConnection.InTransaction then
-        FConnection.Rollback;
-
-      AMensagem :=
-        'Erro durante a reserva transacional do estoque: ' +
-        E.Message;
-
-      Result := False;
+    finally
+      LProduto.Free;
     end;
   end;
+
+  Result := True;
 end;
 
 procedure TImportacaoService.ExibirDadosCarrinho(
@@ -462,30 +624,56 @@ begin
   LTexto := '';
 
   LTexto := LTexto +
-    'Carrinho: ' + ACarrinho.GetValue<Integer>('id').ToString + sLineBreak +
-    'Cliente (userId): ' + ACarrinho.GetValue<Integer>('userId').ToString + sLineBreak +
-    'Total bruto: ' + ACarrinho.GetValue<Double>('total').ToString + sLineBreak +
-    'Total com desconto: ' + ACarrinho.GetValue<Double>('discountedTotal').ToString + sLineBreak +
-    'Produtos diferentes: ' + ACarrinho.GetValue<Integer>('totalProducts').ToString + sLineBreak +
-    'Quantidade total: ' + ACarrinho.GetValue<Integer>('totalQuantity').ToString + sLineBreak +
-    sLineBreak;
+    'Carrinho: ' +
+    ACarrinho.GetValue<Integer>('id').ToString +
+    sLineBreak +
+    'Cliente (userId): ' +
+    ACarrinho.GetValue<Integer>('userId').ToString +
+    sLineBreak +
+    'Total bruto: ' +
+    ACarrinho.GetValue<Double>('total').ToString +
+    sLineBreak +
+    'Total com desconto: ' +
+    ACarrinho.GetValue<Double>('discountedTotal').ToString +
+    sLineBreak +
+    'Produtos diferentes: ' +
+    ACarrinho.GetValue<Integer>('totalProducts').ToString +
+    sLineBreak +
+    'Quantidade total: ' +
+    ACarrinho.GetValue<Integer>('totalQuantity').ToString +
+    sLineBreak + sLineBreak;
 
-  LProdutos := ACarrinho.GetValue<TJSONArray>('products');
+  LProdutos :=
+    ACarrinho.GetValue<TJSONArray>('products');
 
   for I := 0 to LProdutos.Count - 1 do
   begin
     LProduto := LProdutos.Items[I] as TJSONObject;
 
     LTexto := LTexto +
-      '----------------------------------------' + sLineBreak +
-      'Produto ID: ' + LProduto.GetValue<Integer>('id').ToString + sLineBreak +
-      'Nome: ' + LProduto.GetValue<string>('title') + sLineBreak +
-      'Preço unitário: ' + LProduto.GetValue<Double>('price').ToString + sLineBreak +
-      'Quantidade: ' + LProduto.GetValue<Integer>('quantity').ToString + sLineBreak +
-      'Total bruto: ' + LProduto.GetValue<Double>('total').ToString + sLineBreak +
-      'Desconto: ' + LProduto.GetValue<Double>('discountPercentage').ToString + '%' + sLineBreak +
-      'Total líquido: ' + LProduto.GetValue<Double>('discountedTotal').ToString + sLineBreak +
-      sLineBreak;
+      '----------------------------------------' +
+      sLineBreak +
+      'Produto ID: ' +
+      LProduto.GetValue<Integer>('id').ToString +
+      sLineBreak +
+      'Nome: ' +
+      LProduto.GetValue<string>('title') +
+      sLineBreak +
+      'Preço unitário: ' +
+      LProduto.GetValue<Double>('price').ToString +
+      sLineBreak +
+      'Quantidade: ' +
+      LProduto.GetValue<Integer>('quantity').ToString +
+      sLineBreak +
+      'Total bruto: ' +
+      LProduto.GetValue<Double>('total').ToString +
+      sLineBreak +
+      'Desconto: ' +
+      LProduto.GetValue<Double>('discountPercentage').ToString +
+      '%' + sLineBreak +
+      'Total líquido: ' +
+      LProduto.GetValue<Double>('discountedTotal').ToString +
+      sLineBreak + sLineBreak;
   end;
 
   ShowMessage(LTexto);
@@ -497,7 +685,8 @@ function TImportacaoService.ValidarCliente(
 var
   Cliente: TCliente;
 begin
-  Cliente := FClienteRepository.BuscarPorCodigoPortal(ACodigoPortal);
+  Cliente :=
+    FClienteRepository.BuscarPorCodigoPortal(ACodigoPortal);
 
   Result := Cliente <> nil;
 
