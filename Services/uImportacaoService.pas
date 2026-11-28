@@ -15,7 +15,8 @@ uses
   uEstoqueRepository,
   uPedidoRepository,
   uImportacaoRepository,
-  uCliente;
+  uCliente,
+  uProduto;
 
 type
   TImportacaoService = class
@@ -33,7 +34,9 @@ type
 
     function ImportarCarrinho(ACartID: Integer): TJSONObject;
     procedure ExibirDadosCarrinho(ACarrinho: TJSONObject);
+
     function ValidarCliente(ACodigoPortal: Integer): Boolean;
+    function ValidarProdutos(ACarrinho: TJSONObject): Boolean;
   end;
 
 implementation
@@ -83,15 +86,76 @@ begin
   CodigoCliente := Result.GetValue<Integer>('userId');
 
   if not ValidarCliente(CodigoCliente) then
+  begin
     ShowMessage(
       'Cliente ' + CodigoCliente.ToString +
       ' não cadastrado no SIG2000.'
-    )
-  else
-    ShowMessage(
-      'Cliente ' + CodigoCliente.ToString +
-      ' localizado no SIG2000.'
     );
+    Exit;
+  end;
+
+  ShowMessage(
+    'Cliente ' + CodigoCliente.ToString +
+    ' localizado no SIG2000.'
+  );
+
+  if not ValidarProdutos(Result) then
+    Exit;
+end;
+
+function TImportacaoService.ValidarProdutos(
+  ACarrinho: TJSONObject): Boolean;
+var
+  LProdutos: TJSONArray;
+  LProdutoJSON: TJSONObject;
+  LProduto: TProduto;
+  I: Integer;
+  CodigoPortal: Integer;
+  ProdutosNaoEncontrados: string;
+begin
+  Result := False;
+
+  if ACarrinho = nil then
+    Exit;
+
+  LProdutos := ACarrinho.GetValue<TJSONArray>('products');
+
+  ProdutosNaoEncontrados := '';
+
+  for I := 0 to LProdutos.Count - 1 do
+  begin
+    LProdutoJSON := LProdutos.Items[I] as TJSONObject;
+
+    CodigoPortal := LProdutoJSON.GetValue<Integer>('id');
+
+    LProduto := FProdutoRepository.BuscarPorCodigoPortal(CodigoPortal);
+
+    if LProduto = nil then
+    begin
+      ProdutosNaoEncontrados := ProdutosNaoEncontrados +
+        'Produto portal ' + CodigoPortal.ToString +
+        ' - ' + LProdutoJSON.GetValue<string>('title') +
+        sLineBreak;
+    end
+    else
+      LProduto.Free;
+  end;
+
+  if ProdutosNaoEncontrados <> '' then
+  begin
+    ShowMessage(
+      'Importação rejeitada.' + sLineBreak +
+      'Os seguintes produtos não estão cadastrados no SIG2000:' +
+      sLineBreak + sLineBreak +
+      ProdutosNaoEncontrados
+    );
+
+    Exit;
+  end;
+
+  Result := True;
+
+  ShowMessage('Todos os produtos do carrinho estão cadastrados no SIG2000.');
 end;
 
 procedure TImportacaoService.ExibirDadosCarrinho(ACarrinho: TJSONObject);
