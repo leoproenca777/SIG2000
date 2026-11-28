@@ -36,8 +36,9 @@ begin
   Query := TFDQuery.Create(nil);
   try
     Query.Connection := FConnection;
+
     Query.SQL.Text :=
-      'SELECT ID, COD_PORTAL, DESCRICAO' +
+      'SELECT ID, COD_PORTAL, DESCRICAO ' +
       'FROM PRODUTO ' +
       'WHERE COD_PORTAL = :COD_PORTAL';
 
@@ -50,6 +51,7 @@ begin
         Query.FieldByName('COD_PORTAL').AsInteger,
         Query.FieldByName('DESCRICAO').AsString
       );
+
   finally
     Query.Free;
   end;
