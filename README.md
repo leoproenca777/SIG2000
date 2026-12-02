@@ -14,20 +14,26 @@ A implementação prioriza integridade transacional, validação de dados, rastr
 
 ## 1. Tecnologias utilizadas
 
-| Tecnologia | Utilização |
+| Tecnologia | Versão / Utilização |
 |---|---|
-| Delphi Community Edition | Desenvolvimento da aplicação |
+| RAD Studio CE (Community Edition) | Ambiente de desenvolvimento Delphi |
 | Object Pascal | Linguagem de programação |
 | VCL | Interface gráfica desktop |
 | FireDAC | Comunicação com o banco de dados |
-| Firebird | Banco de dados relacional |
+| Firebird | 5.0.4.1812-0-windows-x64 |
 | SQL Dialect 3 | Dialeto SQL |
 | DummyJSON | API externa de autenticação e consulta de carrinhos |
 | Git e GitHub | Versionamento |
 
-A aplicação utiliza componentes FireDAC e a biblioteca cliente do Firebird (`fbclient.dll`), compatível com a instalação utilizada.
+**Ambiente utilizado no desenvolvimento:**
 
-**Observação:** consulte as versões instaladas no ambiente de desenvolvimento antes de reproduzir a compilação. Não foram fixadas versões específicas neste documento.
+- IDE: RAD Studio CE (Community Edition).
+- Banco de dados: Firebird 5.0.4.1812-0-windows-x64.
+- Acesso ao banco: FireDAC.
+- Interface: VCL.
+- Linguagem: Object Pascal.
+
+A aplicação utiliza componentes FireDAC e a biblioteca cliente do Firebird (`fbclient.dll`), compatível com a instalação utilizada.
 
 ## 2. Estrutura do projeto
 
@@ -144,7 +150,7 @@ Contém os scripts para criação da estrutura e carga inicial do banco.
 
 ### 4.1. Banco de dados
 
-Utilize uma instalação do Firebird e crie um banco de dados dedicado ao projeto.
+Utilize a instalação do Firebird 5.0.4.1812-0-windows-x64 e crie um banco de dados dedicado ao projeto.
 
 Execute os scripts na seguinte ordem:
 
@@ -197,12 +203,12 @@ A API é externa ao projeto; portanto, sua disponibilidade depende do serviço D
 
 ### 4.4. Compilação e execução
 
-1. Instale o Delphi com suporte aos componentes FireDAC e VCL.
-2. Instale o Firebird.
+1. Instale o RAD Studio CE (Community Edition).
+2. Instale o Firebird 5.0.4.1812-0-windows-x64.
 3. Crie o banco e execute os dois scripts SQL.
 4. Configure a conexão no DataModule.
 5. Confira a disponibilidade da `fbclient.dll`.
-6. Abra `SIG2000.dproj` no Delphi.
+6. Abra `SIG2000.dproj` no RAD Studio.
 7. Compile e execute a aplicação.
 
 ## 5. Regras de negócio e integridade
@@ -379,13 +385,14 @@ O resultado confirma que somente uma das duas reservas concorrentes foi efetivad
 3. Tentar importar simultaneamente o mesmo código de pedido nas duas instâncias.
 4. Consultar `PEDIDO`, `PEDIDO_ITEM`, `ESTOQUE` e `IMPORTACAO_TENTATIVA`.
 
-**Resultado esperado pelo critério:**
+**Resultado validado no ambiente de desenvolvimento:**
 
-- Apenas um pedido deve permanecer gravado.
-- Apenas uma reserva correspondente deve ser efetivada.
-- A outra tentativa deve ser identificada como duplicada.
+- Apenas um pedido permaneceu gravado para o código do portal testado.
+- Uma tentativa foi finalizada como `IMPORTADO`.
+- A outra tentativa foi finalizada como `JA_IMPORTADO`.
+- Não houve duplicação do pedido.
 
-A restrição `UNIQUE` de `PEDIDO.COD_PORTAL` protege a persistência contra duplicidade. A classificação da tentativa concorrente como `JA_IMPORTADO`, em vez de uma falha genérica de gravação, depende do tratamento específico da colisão no fluxo de importação.
+A restrição `UNIQUE` de `PEDIDO.COD_PORTAL` protege a persistência contra duplicidade, enquanto o tratamento da colisão no fluxo de importação identifica a tentativa concorrente como pedido já importado.
 
 ### CA14 — Saída concorrente com reserva de estoque
 
@@ -411,7 +418,9 @@ Durante o desenvolvimento, os critérios CA01 a CA14 foram executados e consider
 
 Entre os resultados documentados, destaca-se o CA12, validado diretamente no Firebird com duas threads concorrentes: uma reserva efetivada, 25 unidades reservadas e uma unidade disponível.
 
-Os cenários CA13 e CA14 possuem procedimentos de reprodução descritos acima. A classificação exata do resultado concorrente deve ser conferida conforme as observações técnicas de cada cenário.
+O CA13 também foi validado com duas importações simultâneas do mesmo pedido, resultando em apenas um pedido gravado, uma tentativa `IMPORTADO` e outra `JA_IMPORTADO`.
+
+Os procedimentos do CA14 estão descritos para reprodução e conferência do comportamento de saída concorrente.
 
 ## 8. Considerações finais
 
@@ -427,6 +436,6 @@ A implementação contempla:
 - Prevenção de duplicidade por validação e restrição no banco.
 - Histórico de tentativas e movimentações.
 - Operações de estoque com justificativa e proteção contra consumo de quantidades reservadas.
-- Teste de concorrência com conexões independentes.
+- Testes de concorrência com conexões independentes.
 
 O enunciado original do desafio permanece disponível em [`docs/DESAFIO_SIG2000.md`](docs/DESAFIO_SIG2000.md).
