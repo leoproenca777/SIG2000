@@ -397,6 +397,25 @@ begin
     // 10. Trata erro da transação
     if MensagemErro <> '' then
     begin
+      // Verifica se outra execução importou o mesmo pedido
+      // enquanto esta transação estava em andamento.
+      if FPedidoRepository.PedidoJaImportado(ACartID) then
+      begin
+        FinalizarTentativa(
+          'JA_IMPORTADO',
+          'O pedido já foi importado por outra execução simultânea.'
+        );
+
+        ShowMessage(
+          'O pedido ' + ACartID.ToString +
+          ' já foi importado por outra execução.' +
+          sLineBreak + sLineBreak +
+          'Nenhuma duplicidade foi gravada.'
+        );
+
+        Exit;
+      end;
+
       if ReservaFalhou then
       begin
         FinalizarTentativa(

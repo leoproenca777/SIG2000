@@ -6,7 +6,8 @@ uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Variants, System.Classes,
   Vcl.Graphics, Vcl.Controls, Vcl.Forms, Vcl.Dialogs, Vcl.StdCtrls,
   System.JSON, System.SyncObjs, System.UITypes,
-  uDM, uImportacaoService, uTesteConcorrencia, Vcl.Menus;
+  uDM, uImportacaoService, uTesteConcorrencia, Vcl.Menus,
+  FireDAC.Comp.Client, FireDAC.Stan.Param;
 
 type
   TfrmPrincipal = class(TForm)
@@ -120,70 +121,167 @@ var
   LEventoInicio: TEvent;
   LThreadA: TThreadReserva;
   LThreadB: TThreadReserva;
+  LImportacaoA: TThreadImportacao;
+  LImportacaoB: TThreadImportacao;
   LResultadoA: TResultadoReserva;
   LResultadoB: TResultadoReserva;
-  LTotalReservas: Integer;
+  LResultadoImportacaoA: TResultadoImportacao;
+  LResultadoImportacaoB: TResultadoImportacao;
+  LCarrinhoID: Integer;
+  LTexto: string;
+  LQuery: TFDQuery;
+  LTotalPedidos: Integer;
 begin
+  if MessageDlg(
+    'SIM = CA12 - Reserva simultânea de estoque' +
+    sLineBreak +
+    'NÃO = CA13 - Importação simultânea do mesmo pedido',
+    mtConfirmation,
+    [mbYes, mbNo, mbCancel],
+    0
+  ) = mrCancel then
+    Exit;
+
   LParams := TStringList.Create;
   LEventoInicio := TEvent.Create(nil, True, False, '');
 
   LThreadA := nil;
   LThreadB := nil;
+  LImportacaoA := nil;
+  LImportacaoB := nil;
 
   try
-    // Copia os parâmetros da conexão já configurada.
     LParams.Assign(dmDados.FDConnection.Params);
 
-    // Duas threads disputando o mesmo produto.
-    // Cada uma tenta reservar 4 unidades.
-    LThreadA := TThreadReserva.Create(
-      LParams,
-      LEventoInicio,
-      2001,
-      4
-    );
+    // CA12
+    if MessageDlg(
+      'Executar CA12 - Reserva de estoque?',
+      mtConfirmation,
+      [mbYes, mbNo],
+      0
+    ) = mrYes then
+    begin
+      LThreadA := TThreadReserva.Create(
+        LParams, LEventoInicio, 2001, 4);
 
-    LThreadB := TThreadReserva.Create(
-      LParams,
-      LEventoInicio,
-      2001,
-      4
-    );
+      LThreadB := TThreadReserva.Create(
+        LParams, LEventoInicio, 2001, 4);
 
-    // Inicia as duas threads.
-    LThreadA.Start;
-    LThreadB.Start;
+      LThreadA.Start;
+      LThreadB.Start;
+      LEventoInicio.SetEvent;
 
-    // Libera as duas para executar simultaneamente.
+      LThreadA.WaitFor;
+      LThreadB.WaitFor;
+
+      LResultadoA := LThreadA.Resultado;
+      LResultadoB := LThreadB.Resultado;
+
+      ShowMessage(
+        'RESULTADO CA12' + sLineBreak + sLineBreak +
+        'Thread A: ' + LResultadoA.Mensagem + sLineBreak +
+        'Thread B: ' + LResultadoB.Mensagem
+      );
+
+      Exit;
+    end;
+
+    // CA13
+    LTexto := '';
+
+    if not InputQuery(
+      'Teste CA13',
+      'ID de um carrinho ainda não importado:',
+      LTexto
+    ) then
+      Exit;
+
+    if not TryStrToInt(LTexto, LCarrinhoID) or
+       (LCarrinhoID <= 0) then
+    begin
+      ShowMessage('Informe um ID de carrinho válido.');
+      Exit;
+    end;
+
+    LImportacaoA := TThreadImportacao.Create(
+      LParams, LEventoInicio, LCarrinhoID);
+
+    LImportacaoB := TThreadImportacao.Create(
+      LParams, LEventoInicio, LCarrinhoID);
+
+    LImportacaoA.Start;
+    LImportacaoB.Start;
+
     LEventoInicio.SetEvent;
 
-    // Aguarda as duas finalizarem.
-    LThreadA.WaitFor;
-    LThreadB.WaitFor;
+    LImportacaoA.WaitFor;
+    LImportacaoB.WaitFor;
 
-    // Captura os resultados.
-    LResultadoA := LThreadA.Resultado;
-    LResultadoB := LThreadB.Resultado;
+    LResultadoImportacaoA := LImportacaoA.Resultado;
+    LResultadoImportacaoB := LImportacaoB.Resultado;
 
-    // Conta quantas reservas foram efetivadas.
-    LTotalReservas :=
-      Ord(LResultadoA.Sucesso) +
-      Ord(LResultadoB.Sucesso);
+    LQuery := TFDQuery.Create(nil);
+    try
+      LQuery.Connection := dmDados.FDConnection;
 
-    ShowMessage(
-      'RESULTADO DO TESTE DE CONCORRÊNCIA' +
-      sLineBreak +
-      sLineBreak +
-      'Thread A: ' + LResultadoA.Mensagem +
-      sLineBreak +
-      'Thread B: ' + LResultadoB.Mensagem +
-      sLineBreak +
-      sLineBreak +
-      'Reservas realizadas: ' +
-      IntToStr(LTotalReservas)
-    );
+      LQuery.SQL.Text :=
+        'SELECT COUNT(*) AS TOTAL ' +
+        'FROM PEDIDO WHERE COD_PORTAL = :COD_PORTAL';
+
+      LQuery.ParamByName('COD_PORTAL').AsInteger := LCarrinhoID;
+      LQuery.Open;
+
+      LTotalPedidos := LQuery.FieldByName('TOTAL').AsInteger;
+      LQuery.Close;
+
+      LQuery.SQL.Text :=
+        'SELECT STATUS, COUNT(*) AS TOTAL ' +
+        'FROM IMPORTACAO_TENTATIVA ' +
+        'WHERE COD_PEDIDO_PORTAL = :COD_PORTAL ' +
+        'GROUP BY STATUS ORDER BY STATUS';
+
+      LQuery.ParamByName('COD_PORTAL').AsInteger := LCarrinhoID;
+      LQuery.Open;
+
+      LTexto :=
+        'RESULTADO CA13' + sLineBreak + sLineBreak +
+        'Carrinho: ' + LCarrinhoID.ToString + sLineBreak +
+        'Pedidos gravados: ' + LTotalPedidos.ToString +
+        sLineBreak + sLineBreak +
+        'Tentativas:' + sLineBreak;
+
+      while not LQuery.Eof do
+      begin
+        LTexto := LTexto +
+          LQuery.FieldByName('STATUS').AsString + ': ' +
+          LQuery.FieldByName('TOTAL').AsString +
+          sLineBreak;
+
+        LQuery.Next;
+      end;
+
+      LQuery.Close;
+
+      LTexto := LTexto + sLineBreak +
+        'Thread A: ' + LResultadoImportacaoA.Mensagem +
+        sLineBreak +
+        'Thread B: ' + LResultadoImportacaoB.Mensagem;
+
+      if LTotalPedidos <> 1 then
+        LTexto := LTexto + sLineBreak + sLineBreak +
+          'ATENÇÃO: resultado diferente do esperado.'
+      else
+        LTexto := LTexto + sLineBreak + sLineBreak +
+          'Apenas um pedido foi gravado.';
+
+      ShowMessage(LTexto);
+    finally
+      LQuery.Free;
+    end;
 
   finally
+    LImportacaoA.Free;
+    LImportacaoB.Free;
     LThreadA.Free;
     LThreadB.Free;
     LEventoInicio.Free;

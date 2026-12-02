@@ -14,11 +14,18 @@ uses
   FireDAC.Phys,
   FireDAC.Phys.FB,
   FireDAC.Phys.FBDef,
-  FireDAC.DApt;
+  FireDAC.DApt,
+  uImportacaoService,
+  System.JSON;
 
 type
   TResultadoReserva = record
     Sucesso: Boolean;
+    Mensagem: string;
+  end;
+
+  TResultadoImportacao = record
+    RetornoRecebido: Boolean;
     Mensagem: string;
   end;
 
@@ -30,7 +37,9 @@ type
     FQuantidade: Integer;
     FResultado: TResultadoReserva;
 
-    function EhConflitoConcorrencia(const AMensagem: string): Boolean;
+    function EhConflitoConcorrencia(
+      const AMensagem: string
+    ): Boolean;
 
   protected
     procedure Execute; override;
@@ -48,7 +57,31 @@ type
     property Resultado: TResultadoReserva read FResultado;
   end;
 
+  TThreadImportacao = class(TThread)
+  private
+    FParams: TStringList;
+    FEventoInicio: TEvent;
+    FCarrinhoID: Integer;
+    FResultado: TResultadoImportacao;
+
+  protected
+    procedure Execute; override;
+
+  public
+    constructor Create(
+      AParams: TStrings;
+      AEventoInicio: TEvent;
+      ACarrinhoID: Integer
+    );
+
+    destructor Destroy; override;
+
+    property Resultado: TResultadoImportacao read FResultado;
+  end;
+
 implementation
+
+{ TThreadReserva }
 
 constructor TThreadReserva.Create(
   AParams: TStrings;
@@ -186,6 +219,88 @@ begin
 
   finally
     Query.Free;
+    Conn.Free;
+  end;
+end;
+
+{ TThreadImportacao }
+
+constructor TThreadImportacao.Create(
+  AParams: TStrings;
+  AEventoInicio: TEvent;
+  ACarrinhoID: Integer
+);
+begin
+  inherited Create(True);
+
+  FreeOnTerminate := False;
+
+  FParams := TStringList.Create;
+  FParams.Assign(AParams);
+
+  FEventoInicio := AEventoInicio;
+  FCarrinhoID := ACarrinhoID;
+
+  FResultado.RetornoRecebido := False;
+  FResultado.Mensagem := '';
+end;
+
+destructor TThreadImportacao.Destroy;
+begin
+  FParams.Free;
+  inherited;
+end;
+
+procedure TThreadImportacao.Execute;
+var
+  Conn: TFDConnection;
+  Servico: TImportacaoService;
+  Carrinho: TJSONObject;
+begin
+  FResultado.RetornoRecebido := False;
+  FResultado.Mensagem := '';
+
+  Conn := TFDConnection.Create(nil);
+  Servico := nil;
+  Carrinho := nil;
+
+  try
+    try
+      // Cada thread utiliza sua própria conexão.
+      Conn.LoginPrompt := False;
+      Conn.Params.Assign(FParams);
+      Conn.Connected := True;
+
+      // Cada thread também possui sua própria instância do serviço.
+      Servico := TImportacaoService.Create(Conn);
+
+      // Aguarda as duas threads estarem prontas.
+      FEventoInicio.WaitFor(INFINITE);
+
+      // As duas tentam importar o mesmo carrinho.
+      Carrinho := Servico.ImportarCarrinho(FCarrinhoID);
+
+      FResultado.RetornoRecebido := Carrinho <> nil;
+
+      if FResultado.RetornoRecebido then
+        FResultado.Mensagem :=
+          'A rotina retornou os dados do carrinho.'
+      else
+        FResultado.Mensagem :=
+          'A rotina não retornou o carrinho. Consulte o histórico da tentativa.';
+
+    except
+      on E: Exception do
+      begin
+        FResultado.RetornoRecebido := False;
+        FResultado.Mensagem :=
+          'Erro na thread de importação: ' + E.Message;
+      end;
+    end;
+
+  finally
+    Carrinho.Free;
+    Servico.Free;
     Conn.Free;
   end;
 end;
