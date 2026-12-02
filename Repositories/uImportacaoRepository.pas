@@ -15,16 +15,24 @@ type
   public
     constructor Create(AConnection: TFDConnection);
 
-    function CriarTentativa(ACodigoPedidoPortal: Integer;
-      ATentativaOrigemID: Integer = 0): Integer;
+    function CriarTentativa(
+      ACodigoPedidoPortal: Integer;
+      ATentativaOrigemID: Integer = 0
+    ): Integer;
 
-    procedure FinalizarTentativa(AID: Integer;
-      const AStatus, AMensagem: string);
+    procedure FinalizarTentativa(
+      AID: Integer;
+      const AStatus, AMensagem: string
+    );
+
+    function ConsultarHistorico: TFDQuery;
   end;
 
 implementation
 
-constructor TImportacaoRepository.Create(AConnection: TFDConnection);
+constructor TImportacaoRepository.Create(
+  AConnection: TFDConnection
+);
 begin
   inherited Create;
   FConnection := AConnection;
@@ -32,7 +40,8 @@ end;
 
 function TImportacaoRepository.CriarTentativa(
   ACodigoPedidoPortal: Integer;
-  ATentativaOrigemID: Integer): Integer;
+  ATentativaOrigemID: Integer
+): Integer;
 var
   Query: TFDQuery;
 begin
@@ -59,7 +68,8 @@ begin
     Query.ParamByName('STATUS').AsString := 'EM_ANDAMENTO';
 
     if ATentativaOrigemID > 0 then
-      Query.ParamByName('ORIGEM').AsInteger := ATentativaOrigemID
+      Query.ParamByName('ORIGEM').AsInteger :=
+        ATentativaOrigemID
     else
       Query.ParamByName('ORIGEM').Clear;
 
@@ -71,7 +81,8 @@ end;
 
 procedure TImportacaoRepository.FinalizarTentativa(
   AID: Integer;
-  const AStatus, AMensagem: string);
+  const AStatus, AMensagem: string
+);
 var
   Query: TFDQuery;
 begin
@@ -92,6 +103,33 @@ begin
     Query.ExecSQL;
   finally
     Query.Free;
+  end;
+end;
+
+function TImportacaoRepository.ConsultarHistorico: TFDQuery;
+begin
+  Result := TFDQuery.Create(nil);
+
+  try
+    Result.Connection := FConnection;
+
+    Result.SQL.Text :=
+      'SELECT ' +
+      '  ID, ' +
+      '  COD_PEDIDO_PORTAL, ' +
+      '  INICIO, ' +
+      '  FIM, ' +
+      '  STATUS, ' +
+      '  MENSAGEM, ' +
+      '  TENTATIVA_ORIGEM_ID ' +
+      'FROM IMPORTACAO_TENTATIVA ' +
+      'ORDER BY INICIO DESC, COD_PEDIDO_PORTAL, ID DESC';
+
+    Result.Open;
+
+  except
+    Result.Free;
+    raise;
   end;
 end;
 

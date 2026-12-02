@@ -124,7 +124,7 @@
             <MainSource>MainSource</MainSource>
         </DelphiCompile>
         <DCCReference Include="uFrmPrincipal.pas">
-            <Form>Form1</Form>
+            <Form>frmPrincipal</Form>
             <FormType>dfm</FormType>
         </DCCReference>
         <DCCReference Include="uDM.pas">
@@ -145,6 +145,46 @@
         <DCCReference Include="API\uAPICart.pas"/>
         <DCCReference Include="Repositories\uImportacaoRepository.pas"/>
         <DCCReference Include="Services\uImportacaoService.pas"/>
+        <DCCReference Include="Tests\uTesteConcorrencia.pas"/>
+        <DCCReference Include="Forms\uFrmConsultaPedidos.pas">
+            <Form>frmConsultaPedidos</Form>
+            <FormType>dfm</FormType>
+        </DCCReference>
+        <DCCReference Include="Forms\uFrmConsultaClientes.pas">
+            <Form>frmConsultaClientes</Form>
+            <FormType>dfm</FormType>
+        </DCCReference>
+        <DCCReference Include="Forms\uFrmCadastroCliente.pas">
+            <Form>frmCadastroCliente</Form>
+            <FormType>dfm</FormType>
+        </DCCReference>
+        <DCCReference Include="Forms\uFrmCadastroProduto.pas">
+            <Form>frmCadastroProduto</Form>
+            <FormType>dfm</FormType>
+        </DCCReference>
+        <DCCReference Include="Forms\uFrmConsultaProdutos.pas">
+            <Form>frmConsultaProdutos</Form>
+            <FormType>dfm</FormType>
+        </DCCReference>
+        <DCCReference Include="Models\uEstoque.pas"/>
+        <DCCReference Include="Forms\uFrmConsultaEstoque.pas">
+            <Form>FrmConsultaEstoque</Form>
+            <FormType>dfm</FormType>
+        </DCCReference>
+        <DCCReference Include="Forms\uFrmEntradaEstoque.pas">
+            <Form>frmEntradaEstoque</Form>
+            <FormType>dfm</FormType>
+        </DCCReference>
+        <DCCReference Include="Models\uMovimentacaoEstoque.pas"/>
+        <DCCReference Include="Repositories\uMovimentacaoEstoqueRepository.pas"/>
+        <DCCReference Include="Forms\uFrmHistoricoEstoque.pas">
+            <Form>frmHistoricoEstoque</Form>
+            <FormType>dfm</FormType>
+        </DCCReference>
+        <DCCReference Include="Forms\uFrmImportacaoPedidos.pas">
+            <Form>FrmImportacaoPedidos</Form>
+            <FormType>dfm</FormType>
+        </DCCReference>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

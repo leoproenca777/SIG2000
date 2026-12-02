@@ -19,6 +19,9 @@ type
 
     function PedidoJaImportado(ACodigoPortal: Integer): Boolean;
     procedure GravarPedido(APedido: TPedido);
+
+    function ConsultarPedidos(const APedido, ACliente: string): TFDQuery;
+    function ConsultarItensPedido(APedidoID: Integer): TFDQuery;
   end;
 
 implementation
@@ -94,6 +97,87 @@ begin
     end;
   finally
     Query.Free;
+  end;
+end;
+
+function TPedidoRepository.ConsultarPedidos(
+  const APedido, ACliente: string): TFDQuery;
+var
+  Query: TFDQuery;
+begin
+  Query := TFDQuery.Create(nil);
+
+  try
+    Query.Connection := FConnection;
+
+    Query.SQL.Text :=
+      'SELECT ' +
+      '  P.ID, ' +
+      '  P.COD_PORTAL, ' +
+      '  C.NOME AS CLIENTE, ' +
+      '  P.DATA_IMPORTACAO, ' +
+      '  P.TOTAL_LIQUIDO ' +
+      'FROM PEDIDO P ' +
+      'INNER JOIN CLIENTE C ON C.ID = P.CLIENTE_ID ' +
+      'WHERE (:PEDIDO_VAZIO = 1 ' +
+      '   OR CAST(P.COD_PORTAL AS VARCHAR(20)) CONTAINING :FILTRO_PEDIDO) ' +
+      'AND (:CLIENTE_VAZIO = 1 ' +
+      '   OR C.NOME CONTAINING :FILTRO_CLIENTE) ' +
+      'ORDER BY P.ID ASC';
+
+    Query.ParamByName('PEDIDO_VAZIO').AsInteger :=
+      Ord(APedido.Trim = '');
+
+    Query.ParamByName('CLIENTE_VAZIO').AsInteger :=
+      Ord(ACliente.Trim = '');
+
+    Query.ParamByName('FILTRO_PEDIDO').DataType := ftString;
+    Query.ParamByName('FILTRO_PEDIDO').Size := 20;
+    Query.ParamByName('FILTRO_PEDIDO').AsString := APedido.Trim;
+
+    Query.ParamByName('FILTRO_CLIENTE').DataType := ftString;
+    Query.ParamByName('FILTRO_CLIENTE').Size := 100;
+    Query.ParamByName('FILTRO_CLIENTE').AsString := ACliente.Trim;
+
+    Query.Open;
+
+    Result := Query;
+  except
+    Query.Free;
+    raise;
+  end;
+end;
+
+function TPedidoRepository.ConsultarItensPedido(
+  APedidoID: Integer): TFDQuery;
+var
+  Query: TFDQuery;
+begin
+  Query := TFDQuery.Create(nil);
+
+  try
+    Query.Connection := FConnection;
+
+    Query.SQL.Text :=
+      'SELECT ' +
+      '  PI.SEQUENCIA, ' +
+      '  P.COD_PORTAL AS COD_PRODUTO, ' +
+      '  P.DESCRICAO, ' +
+      '  PI.QUANTIDADE, ' +
+      '  PI.PRECO_UNITARIO, ' +
+      '  PI.TOTAL_LIQUIDO ' +
+      'FROM PEDIDO_ITEM PI ' +
+      'INNER JOIN PRODUTO P ON P.ID = PI.PRODUTO_ID ' +
+      'WHERE PI.PEDIDO_ID = :PEDIDO_ID ' +
+      'ORDER BY PI.SEQUENCIA';
+
+    Query.ParamByName('PEDIDO_ID').AsInteger := APedidoID;
+    Query.Open;
+
+    Result := Query;
+  except
+    Query.Free;
+    raise;
   end;
 end;
 

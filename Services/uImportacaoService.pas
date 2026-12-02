@@ -5,6 +5,7 @@ interface
 uses
   System.SysUtils,
   System.JSON,
+  System.UITypes,
   FireDAC.Comp.Client,
   Vcl.Dialogs,
   uAPIAuth,
@@ -17,7 +18,8 @@ uses
   uCliente,
   uProduto,
   uPedido,
-  uPedidoItem;
+  uPedidoItem,
+  System.Generics.Collections;
 
 type
   TImportacaoService = class
@@ -31,6 +33,11 @@ type
     FPedidoRepository: TPedidoRepository;
     FImportacaoRepository: TImportacaoRepository;
     FIDTentativa: Integer;
+
+    FCodigoClienteNaoCadastrado: Integer;
+    FCodigoClienteTeste999: Integer;
+
+    function GerarCarrinhoTeste999: TJSONObject;
 
     procedure FinalizarTentativa(
       AStatus: string;
@@ -55,11 +62,19 @@ type
     constructor Create(AConnection: TFDConnection);
     destructor Destroy; override;
 
-    function ImportarCarrinho(ACartID: Integer): TJSONObject;
+    function ImportarCarrinho(
+      ACartID: Integer;
+      ATentativaOrigemID: Integer = 0;
+      AStatusHTTPSimulado: Integer = 0
+    ): TJSONObject;
+
     procedure ExibirDadosCarrinho(ACarrinho: TJSONObject);
 
     function ValidarCliente(ACodigoPortal: Integer): Boolean;
     function ValidarProdutos(ACarrinho: TJSONObject): Boolean;
+
+    property CodigoClienteNaoCadastrado: Integer
+      read FCodigoClienteNaoCadastrado;
   end;
 
 implementation
@@ -80,6 +95,15 @@ begin
   FImportacaoRepository := TImportacaoRepository.Create(AConnection);
 
   FIDTentativa := 0;
+
+  FCodigoClienteNaoCadastrado := 0;
+
+  // Código fictício persistente durante a vida deste serviço.
+  // Evita gerar outro cliente quando o carrinho 999 é reimportado.
+  Randomize;
+  repeat
+    FCodigoClienteTeste999 := 900000 + Random(100000);
+  until not ValidarCliente(FCodigoClienteTeste999);
 end;
 
 destructor TImportacaoService.Destroy;
@@ -113,8 +137,28 @@ begin
   FIDTentativa := 0;
 end;
 
+function TImportacaoService.GerarCarrinhoTeste999: TJSONObject;
+var
+  LProdutos: TJSONArray;
+begin
+  Result := TJSONObject.Create;
+  LProdutos := TJSONArray.Create;
+
+  // JSON de teste sem produtos: o foco é validar o cadastro do cliente.
+  // A lista vazia evita depender de produtos/estoque já cadastrados.
+  Result.AddPair('id', TJSONNumber.Create(999));
+  Result.AddPair('userId', TJSONNumber.Create(FCodigoClienteTeste999));
+  Result.AddPair('total', TJSONNumber.Create(0));
+  Result.AddPair('discountedTotal', TJSONNumber.Create(0));
+  Result.AddPair('totalProducts', TJSONNumber.Create(0));
+  Result.AddPair('totalQuantity', TJSONNumber.Create(0));
+  Result.AddPair('products', LProdutos);
+end;
+
 function TImportacaoService.ImportarCarrinho(
-  ACartID: Integer
+  ACartID: Integer;
+  ATentativaOrigemID: Integer;
+  AStatusHTTPSimulado: Integer
 ): TJSONObject;
 var
   CodigoCliente: Integer;
@@ -123,175 +167,307 @@ var
   MensagemErro: string;
   Pedido: TPedido;
   ReservaFalhou: Boolean;
+  CarrinhoTeste: Boolean;
 begin
   Result := nil;
   FIDTentativa := 0;
   Pedido := nil;
   ReservaFalhou := False;
   MensagemErro := '';
+  MensagemEstoque := '';
+  MensagemReserva := '';
+  CarrinhoTeste := ACartID = 999;
 
-  // 1. Autenticação na API
-  if not FAPIAuth.Login then
-    Exit;
+  // Limpa o código a cada nova importação
+  FCodigoClienteNaoCadastrado := 0;
 
-  // 2. Consulta o carrinho
-  Result := FAPICart.BuscarCarrinho(ACartID);
-
-  if Result = nil then
-    Exit;
-
-  // 3. Verifica se o pedido já foi importado
-  if FPedidoRepository.PedidoJaImportado(ACartID) then
-  begin
-    ShowMessage(
-      'O carrinho ' + ACartID.ToString +
-      ' já foi importado anteriormente.'
-    );
-    Exit;
-  end;
-
-  // 4. Cria o registro da tentativa
-  FIDTentativa := FImportacaoRepository.CriarTentativa(ACartID);
-
-  // 5. Valida o cliente
-  CodigoCliente := Result.GetValue<Integer>('userId');
-
-  if not ValidarCliente(CodigoCliente) then
-  begin
-    FinalizarTentativa(
-      'REJEITADO_CADASTRO',
-      'Cliente portal ' + CodigoCliente.ToString +
-      ' não cadastrado no SIG2000.'
-    );
-
-    ShowMessage(
-      'Cliente ' + CodigoCliente.ToString +
-      ' não cadastrado no SIG2000.'
-    );
-    Exit;
-  end;
-
-  // 6. Valida os produtos
-  if not ValidarProdutos(Result) then
-    Exit;
-
-  // 7. Valida o estoque antes da transação
-  if not ValidarEstoque(Result, MensagemEstoque) then
-  begin
-    FinalizarTentativa(
-      'ESTOQUE_INSUFICIENTE',
-      MensagemEstoque
-    );
-
-    ShowMessage(
-      'Importação rejeitada por falta de estoque.' +
-      sLineBreak + sLineBreak +
-      MensagemEstoque
-    );
-    Exit;
-  end;
-
-  // 8. Monta o pedido e os itens
+  // 1. Cria o registro da tentativa antes de iniciar o processo
   try
-    Pedido := MontarPedido(Result);
-  except
-    on E: Exception do
+    FIDTentativa :=
+      FImportacaoRepository.CriarTentativa(
+        ACartID,
+        ATentativaOrigemID
+      );
+
+    // 2. Verifica se o pedido já foi importado
+    if FPedidoRepository.PedidoJaImportado(ACartID) then
     begin
       FinalizarTentativa(
-        'FALHA_GRAVACAO',
-        E.Message
+        'JA_IMPORTADO',
+        'O carrinho já foi importado anteriormente.'
       );
 
       ShowMessage(
-        'Erro ao montar o pedido:' +
-        sLineBreak + sLineBreak +
-        E.Message
+        'O carrinho ' + ACartID.ToString +
+        ' já foi importado anteriormente.'
       );
+
       Exit;
     end;
-  end;
 
-  // 9. Reserva estoque e grava pedido na mesma transação
-  try
-    FConnection.StartTransaction;
+    // 3. Autenticação: carrinho 999 é local e não usa API.
+    if not CarrinhoTeste then
+    begin
+      try
+        if not FAPIAuth.Login then
+        begin
+          FinalizarTentativa(
+            'FALHA_AUTENTICACAO',
+            'Não foi possível autenticar na API DummyJSON.'
+          );
 
-    try
-      // Reserva estoque
-      if not ReservarEstoqueCarrinho(
-        Result,
-        MensagemReserva
-      ) then
-      begin
-        ReservaFalhou := True;
-        raise Exception.Create(MensagemReserva);
-      end;
+          ShowMessage(
+            'Falha na autenticação da API.' +
+            sLineBreak + sLineBreak +
+            'Verifique as credenciais.'
+          );
 
-      // Grava PEDIDO e PEDIDO_ITEM
-      FPedidoRepository.GravarPedido(Pedido);
+          Exit;
+        end;
+      except
+        on E: Exception do
+        begin
+          FinalizarTentativa(
+            'FALHA_AUTENTICACAO',
+            'Erro durante a autenticação: ' + E.Message
+          );
 
-      // Confirma toda a operação
-      FConnection.Commit;
+          ShowMessage(
+            'Falha durante a autenticação.' +
+            sLineBreak + sLineBreak +
+            E.Message
+          );
 
-    except
-      on E: Exception do
-      begin
-        if FConnection.InTransaction then
-          FConnection.Rollback;
-
-        MensagemErro := E.Message;
+          Exit;
+        end;
       end;
     end;
 
-  finally
-    Pedido.Free;
-  end;
+    // 4. Consulta o carrinho
+    if CarrinhoTeste then
+      Result := GerarCarrinhoTeste999
+    else
+      Result := FAPICart.BuscarCarrinho(
+        ACartID,
+        AStatusHTTPSimulado
+      );
 
-  // 10. Trata erro da transação
-  if MensagemErro <> '' then
-  begin
-    if ReservaFalhou then
+    if Result = nil then
+    begin
+      if FAPICart.UltimoStatusCode = 404 then
+      begin
+        FinalizarTentativa(
+          'NAO_ENCONTRADO',
+          'Pedido ' + ACartID.ToString +
+          ' não encontrado no portal. HTTP 404.'
+        );
+
+        ShowMessage(
+          'Pedido ' + ACartID.ToString +
+          ' não encontrado no portal.' +
+          sLineBreak + sLineBreak +
+          'HTTP Status: 404'
+        );
+      end
+      else
+      begin
+        FinalizarTentativa(
+          'FALHA_API',
+          'Não foi possível obter o pedido ' +
+          ACartID.ToString +
+          ' na API. HTTP Status: ' +
+          FAPICart.UltimoStatusCode.ToString
+        );
+
+        ShowMessage(
+          'Falha ao consultar o pedido ' +
+          ACartID.ToString +
+          ' na API.' +
+          sLineBreak + sLineBreak +
+          'HTTP Status: ' +
+          FAPICart.UltimoStatusCode.ToString
+        );
+      end;
+
+      Exit;
+    end;
+
+    // 5. Valida o cliente
+    CodigoCliente :=
+      Result.GetValue<Integer>('userId');
+
+    if not ValidarCliente(CodigoCliente) then
+    begin
+      FCodigoClienteNaoCadastrado := CodigoCliente;
+
+      FinalizarTentativa(
+        'REJEITADO_CADASTRO',
+        'Cliente portal ' + CodigoCliente.ToString +
+        ' não cadastrado no SIG2000.'
+      );
+
+      ShowMessage(
+        'Pedido ' + ACartID.ToString +
+        ' rejeitado.' + sLineBreak + sLineBreak +
+        'Cliente do portal ' + CodigoCliente.ToString +
+        ' não está cadastrado no SIG2000.'
+      );
+
+      Exit;
+    end;
+
+    // 6. Valida os produtos
+    if not ValidarProdutos(Result) then
+      Exit;
+
+    // 7. Valida o estoque antes da transação
+    if not ValidarEstoque(Result, MensagemEstoque) then
     begin
       FinalizarTentativa(
         'ESTOQUE_INSUFICIENTE',
-        MensagemErro
+        MensagemEstoque
       );
 
       ShowMessage(
-        'Reserva de estoque não realizada.' +
+        'Importação rejeitada por falta de estoque.' +
         sLineBreak + sLineBreak +
-        MensagemErro
-      );
-    end
-    else
-    begin
-      FinalizarTentativa(
-        'FALHA_GRAVACAO',
-        MensagemErro
+        MensagemEstoque
       );
 
-      ShowMessage(
-        'Falha na gravação do pedido.' +
-        sLineBreak + sLineBreak +
-        MensagemErro
-      );
+      Exit;
     end;
 
-    Exit;
+    // 8. Monta o pedido e os itens
+    try
+      Pedido := MontarPedido(Result);
+    except
+      on E: Exception do
+      begin
+        FinalizarTentativa(
+          'FALHA_GRAVACAO',
+          E.Message
+        );
+
+        ShowMessage(
+          'Erro ao montar o pedido:' +
+          sLineBreak + sLineBreak +
+          E.Message
+        );
+
+        Exit;
+      end;
+    end;
+
+    // 9. Reserva estoque e grava pedido na mesma transação
+    try
+      FConnection.StartTransaction;
+
+      try
+        // Reserva estoque
+        if not ReservarEstoqueCarrinho(
+          Result,
+          MensagemReserva
+        ) then
+        begin
+          ReservaFalhou := True;
+          raise Exception.Create(MensagemReserva);
+        end;
+
+        // Grava PEDIDO e PEDIDO_ITEM
+        FPedidoRepository.GravarPedido(Pedido);
+
+        // Confirma toda a operação
+        FConnection.Commit;
+
+      except
+        on E: Exception do
+        begin
+          if FConnection.InTransaction then
+            FConnection.Rollback;
+
+          MensagemErro := E.Message;
+        end;
+      end;
+
+    finally
+      Pedido.Free;
+      Pedido := nil;
+    end;
+
+    // 10. Trata erro da transação
+    if MensagemErro <> '' then
+    begin
+      if ReservaFalhou then
+      begin
+        FinalizarTentativa(
+          'ESTOQUE_INSUFICIENTE',
+          MensagemErro
+        );
+
+        ShowMessage(
+          'Reserva de estoque não realizada.' +
+          sLineBreak + sLineBreak +
+          MensagemErro
+        );
+      end
+      else
+      begin
+        FinalizarTentativa(
+          'FALHA_GRAVACAO',
+          MensagemErro
+        );
+
+        ShowMessage(
+          'Falha na gravação do pedido.' +
+          sLineBreak + sLineBreak +
+          MensagemErro
+        );
+      end;
+
+      Exit;
+    end;
+
+    // 11. Finaliza a importação com sucesso
+    FinalizarTentativa(
+      'IMPORTADO',
+      'Pedido, itens e reserva de estoque gravados com sucesso.'
+    );
+
+    ShowMessage(
+      'Importação realizada com sucesso!' +
+      sLineBreak +
+      'Pedido gravado.' +
+      sLineBreak +
+      'Estoque reservado.'
+    );
+
+  except
+    on E: Exception do
+    begin
+      // Tratamento geral de qualquer exceção inesperada
+      if FConnection.InTransaction then
+        FConnection.Rollback;
+
+      Pedido.Free;
+
+      // Evita retornar um carrinho como se a importação
+      // tivesse sido processada normalmente
+      Result.Free;
+      Result := nil;
+
+      FinalizarTentativa(
+        'FALHA_GRAVACAO',
+        'Erro inesperado durante a importação: ' +
+        E.Message
+      );
+
+      ShowMessage(
+        'Erro inesperado durante a importação.' +
+        sLineBreak + sLineBreak +
+        E.Message
+      );
+    end;
   end;
-
-  // 11. Finaliza a importação
-  FinalizarTentativa(
-    'IMPORTADO',
-    'Pedido, itens e reserva de estoque gravados com sucesso.'
-  );
-
-  ShowMessage(
-    'Importação realizada com sucesso!' +
-    sLineBreak +
-    'Pedido gravado.' +
-    sLineBreak +
-    'Estoque reservado.'
-  );
 end;
 
 function TImportacaoService.MontarPedido(
@@ -442,6 +618,7 @@ begin
       sLineBreak + sLineBreak +
       ProdutosNaoEncontrados
     );
+
     Exit;
   end;
 
